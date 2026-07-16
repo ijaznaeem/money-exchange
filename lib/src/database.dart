@@ -1,0 +1,189 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
+
+class AppUser {
+  final int id;
+  final String name;
+  final String username;
+  const AppUser({required this.id, required this.name, required this.username});
+}
+
+class AppDatabase {
+  AppDatabase._();
+  static final instance = AppDatabase._();
+  Database? _db;
+
+  Future<Database> get database async => _db ??= await _open();
+  String _hash(String value) => sha256.convert(utf8.encode(value)).toString();
+
+  Future<Database> _open() async {
+    final dbPath = join(await getDatabasesPath(), 'akmal_exchange.db');
+    return openDatabase(
+      dbPath,
+      version: 1,
+      onCreate: (db, _) async {
+        await db.execute('''CREATE TABLE users(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+        username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL)''');
+        await db.execute('''CREATE TABLE customers(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, id_number TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+        first_seen TEXT NOT NULL, last_visit TEXT NOT NULL)''');
+        await db.execute(
+          '''CREATE TABLE transactions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, receipt_number TEXT NOT NULL UNIQUE,
+        date TEXT NOT NULL, customer_id INTEGER NOT NULL, currency TEXT NOT NULL,
+        euro_amount REAL NOT NULL, rate REAL NOT NULL, foreign_amount REAL NOT NULL,
+        fee REAL NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', user_id INTEGER NOT NULL,
+        FOREIGN KEY(customer_id) REFERENCES customers(id), FOREIGN KEY(user_id) REFERENCES users(id))''',
+        );
+        await db.insert('users', {
+          'name': 'Administrator',
+          'username': 'admin',
+          'password_hash': _hash('admin123'),
+          'created_at': DateTime.now().toIso8601String(),
+        });
+      },
+    );
+  }
+
+  Future<AppUser?> login(String username, String password) async {
+    final db = await database;
+    final rows = await db.query(
+      'users',
+      where: 'LOWER(username) = ? AND password_hash = ?',
+      whereArgs: [username.trim().toLowerCase(), _hash(password)],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    return AppUser(
+      id: r['id'] as int,
+      name: r['name'] as String,
+      username: r['username'] as String,
+    );
+  }
+
+  Future<AppUser> register(
+    String name,
+    String username,
+    String password,
+  ) async {
+    final db = await database;
+    final id = await db.insert('users', {
+      'name': name.trim(),
+      'username': username.trim().toLowerCase(),
+      'password_hash': _hash(password),
+      'created_at': DateTime.now().toIso8601String(),
+    });
+    return AppUser(
+      id: id,
+      name: name.trim(),
+      username: username.trim().toLowerCase(),
+    );
+  }
+
+  Future<List<Map<String, Object?>>> transactions({String search = ''}) async {
+    final db = await database;
+    final q = '%${search.trim()}%';
+    return db.rawQuery(
+      '''SELECT t.*, c.name customer_name, c.id_number, c.address
+      FROM transactions t JOIN customers c ON c.id=t.customer_id
+      WHERE ?='' OR c.name LIKE ? OR c.id_number LIKE ? OR t.receipt_number LIKE ? OR t.currency LIKE ?
+      ORDER BY t.date DESC''',
+      [search.trim(), q, q, q, q],
+    );
+  }
+
+  Future<List<Map<String, Object?>>> customers({String search = ''}) async {
+    final db = await database;
+    final q = '%${search.trim()}%';
+    return db.rawQuery(
+      '''SELECT c.*, COUNT(t.id) tx_count, COALESCE(SUM(t.euro_amount),0) volume
+      FROM customers c LEFT JOIN transactions t ON t.customer_id=c.id
+      WHERE ?='' OR c.name LIKE ? OR c.id_number LIKE ?
+      GROUP BY c.id ORDER BY c.last_visit DESC''',
+      [search.trim(), q, q],
+    );
+  }
+
+  Future<Map<String, Object?>> saveExchange({
+    required AppUser user,
+    required String idNumber,
+    required String name,
+    required String address,
+    required String currency,
+    required double euroAmount,
+    required double rate,
+    required double fee,
+    required String notes,
+  }) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final now = DateTime.now();
+      final existing = await txn.query(
+        'customers',
+        where: 'UPPER(id_number)=?',
+        whereArgs: [idNumber.toUpperCase()],
+      );
+      int customerId;
+      if (existing.isEmpty) {
+        customerId = await txn.insert('customers', {
+          'id_number': idNumber.toUpperCase(),
+          'name': name,
+          'address': address,
+          'first_seen': now.toIso8601String(),
+          'last_visit': now.toIso8601String(),
+        });
+      } else {
+        customerId = existing.first['id'] as int;
+        await txn.update(
+          'customers',
+          {
+            'name': name,
+            'address': address,
+            'last_visit': now.toIso8601String(),
+          },
+          where: 'id=?',
+          whereArgs: [customerId],
+        );
+      }
+      final count =
+          Sqflite.firstIntValue(
+            await txn.rawQuery('SELECT COUNT(*) FROM transactions'),
+          ) ??
+          0;
+      final receipt =
+          'CE${now.year.toString().substring(2)}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}${(count + 1).toString().padLeft(4, '0')}';
+      final foreign = double.parse((euroAmount * rate).toStringAsFixed(2));
+      await txn.insert('transactions', {
+        'receipt_number': receipt,
+        'date': now.toIso8601String(),
+        'customer_id': customerId,
+        'currency': currency,
+        'euro_amount': euroAmount,
+        'rate': rate,
+        'foreign_amount': foreign,
+        'fee': fee,
+        'notes': notes,
+        'user_id': user.id,
+      });
+      return {
+        'receipt_number': receipt,
+        'date': now.toIso8601String(),
+        'customer_name': name,
+        'id_number': idNumber.toUpperCase(),
+        'address': address,
+        'currency': currency,
+        'euro_amount': euroAmount,
+        'rate': rate,
+        'foreign_amount': foreign,
+        'fee': fee,
+        'notes': notes,
+      };
+    });
+  }
+}
