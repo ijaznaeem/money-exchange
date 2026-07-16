@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="database" path="akmal_exchange.db" />
+    <include domain="database" path="akmal_exchange.db-wal" />
+    <include domain="database" path="akmal_exchange.db-shm" />
+</full-backup-content>

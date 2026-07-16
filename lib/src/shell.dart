@@ -10,6 +10,9 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
+import 'backup_service.dart';
+import 'backup_page.dart';
+import 'about_page.dart';
 import 'database.dart';
 import 'login_screen.dart';
 import 'localization.dart';
@@ -26,7 +29,18 @@ const rates = {
   'TRY': 46.0,
   'JPY': 170.0,
 };
-final eur = NumberFormat.currency(locale: 'es_ES', symbol: '€');
+String formatEur(Object? value, L l) => NumberFormat.currency(
+  locale: l.language == 'en' ? 'en_IE' : 'es_ES',
+  symbol: '€',
+).format(value ?? 0);
+
+String formatAmount(Object? value, L l) => NumberFormat(
+  '#,##0.00',
+  l.language == 'en' ? 'en_US' : 'es_ES',
+).format(value ?? 0);
+
+bool isSameDay(DateTime a, DateTime b) =>
+    a.year == b.year && a.month == b.month && a.day == b.day;
 
 class AppShell extends StatefulWidget {
   final AppUser user;
@@ -40,6 +54,95 @@ class _AppShellState extends State<AppShell> {
   int index = 0;
   int revision = 0;
   void refresh() => setState(() => revision++);
+
+  void _selectTab(int value) {
+    Navigator.pop(context);
+    setState(() => index = value);
+  }
+
+  void _logout() {
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LoginScreen(
+          language: widget.language,
+          onAuthenticated: (u) => Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (_) => AppShell(user: u, language: widget.language),
+            ),
+          ),
+        ),
+      ),
+      (route) => false,
+    );
+  }
+
+  Future<void> _backupNow(L l) async {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 18),
+            Expanded(
+              child: Text(
+                l.t('Creating local backup…', 'Creando copia local…'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    try {
+      final path = await BackupService.createBackup();
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${l.t('Backup saved to', 'Copia guardada en')} $path'),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l.t('Backup failed', 'Error al crear la copia')),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showBackupStatus(L l) async {
+    final info = await BackupService.latestBackup();
+    if (!mounted) return;
+    final exists = info['exists'] == true;
+    final modified = info['modified'] as int?;
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(l.t('Backup status', 'Estado de copia')),
+        content: Text(
+          exists
+              ? '${l.t('Latest backup', 'Última copia')}: ${modified == null ? '—' : DateFormat('dd/MM/yyyy HH:mm').format(DateTime.fromMillisecondsSinceEpoch(modified))}\n${info['path']}\n\n${l.t('Daily automatic backup is enabled.', 'La copia automática diaria está activada.')}'
+              : l.t(
+                  'No local backup found. Daily automatic backup is enabled.',
+                  'No se encontró una copia local. La copia automática diaria está activada.',
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.t('Close', 'Cerrar')),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = L(widget.language.value);
@@ -50,6 +153,29 @@ class _AppShellState extends State<AppShell> {
       Reports(key: ValueKey('r$revision'), l: l),
     ];
     return Scaffold(
+      drawer: _AppDrawer(
+        user: widget.user,
+        l: l,
+        selectedIndex: index,
+        onSelectTab: _selectTab,
+        onBackup: () {
+          Navigator.pop(context);
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => BackupPage(l: l, onRestored: refresh),
+            ),
+          );
+        },
+        onAbout: () {
+          Navigator.pop(context);
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => AboutAppPage(l: l)),
+          );
+        },
+        onLogout: _logout,
+      ),
       appBar: AppBar(
         titleSpacing: 16,
         title: const Row(
@@ -82,13 +208,37 @@ class _AppShellState extends State<AppShell> {
           PopupMenuButton(
             itemBuilder: (_) => [
               PopupMenuItem(
+                value: 'backup',
+                child: ListTile(
+                  leading: const Icon(Icons.backup_outlined),
+                  title: Text(l.t('Back up now', 'Crear copia ahora')),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'backup_status',
+                child: ListTile(
+                  leading: const Icon(Icons.cloud_done_outlined),
+                  title: Text(l.t('Backup status', 'Estado de copia')),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
                 value: 'logout',
                 child: Text(
                   '${l.t('Sign out', 'Cerrar sesión')} (${widget.user.username})',
                 ),
               ),
             ],
-            onSelected: (_) {
+            onSelected: (value) {
+              if (value == 'backup') {
+                _backupNow(l);
+                return;
+              }
+              if (value == 'backup_status') {
+                _showBackupStatus(l);
+                return;
+              }
               Navigator.pushAndRemoveUntil(
                 context,
                 MaterialPageRoute(
@@ -140,6 +290,214 @@ class _AppShellState extends State<AppShell> {
   }
 }
 
+class _AppDrawer extends StatelessWidget {
+  final AppUser user;
+  final L l;
+  final int selectedIndex;
+  final ValueChanged<int> onSelectTab;
+  final VoidCallback onBackup, onAbout, onLogout;
+  const _AppDrawer({
+    required this.user,
+    required this.l,
+    required this.selectedIndex,
+    required this.onSelectTab,
+    required this.onBackup,
+    required this.onAbout,
+    required this.onLogout,
+  });
+
+  @override
+  Widget build(BuildContext context) => Drawer(
+    backgroundColor: AppColors.bg,
+    child: SafeArea(
+      child: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [AppColors.surface2, AppColors.surface],
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: AppColors.bg,
+                    borderRadius: BorderRadius.circular(15),
+                    border: Border.all(color: const Color(0x33C9A165)),
+                  ),
+                  child: const Icon(
+                    Icons.swap_horiz_rounded,
+                    color: AppColors.brassStrong,
+                    size: 30,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Akmal Currency Exchange',
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  l.t(
+                    'Zaragoza · exchange bureau',
+                    'Zaragoza · casa de cambio',
+                  ),
+                  style: const TextStyle(color: AppColors.dim, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 14, 12, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                l.t('WORKSPACE', 'ESPACIO DE TRABAJO'),
+                style: const TextStyle(
+                  color: AppColors.dim,
+                  fontSize: 10,
+                  letterSpacing: 1.2,
+                ),
+              ),
+            ),
+          ),
+          _DrawerItem(
+            icon: Icons.dashboard_outlined,
+            selectedIcon: Icons.dashboard,
+            label: l.t('Dashboard', 'Panel'),
+            selected: selectedIndex == 0,
+            onTap: () => onSelectTab(0),
+          ),
+          _DrawerItem(
+            icon: Icons.add_circle_outline,
+            selectedIcon: Icons.add_circle,
+            label: l.t('New exchange', 'Nuevo cambio'),
+            selected: selectedIndex == 1,
+            onTap: () => onSelectTab(1),
+          ),
+          _DrawerItem(
+            icon: Icons.people_outline,
+            selectedIcon: Icons.people,
+            label: l.t('Customers', 'Clientes'),
+            selected: selectedIndex == 2,
+            onTap: () => onSelectTab(2),
+          ),
+          _DrawerItem(
+            icon: Icons.receipt_long_outlined,
+            selectedIcon: Icons.receipt_long,
+            label: l.t('Reports', 'Informes'),
+            selected: selectedIndex == 3,
+            onTap: () => onSelectTab(3),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Divider(),
+          ),
+          _DrawerItem(
+            icon: Icons.shield_outlined,
+            label: l.t('Backup & Restore', 'Copias y restauración'),
+            onTap: onBackup,
+          ),
+          _DrawerItem(
+            icon: Icons.info_outline,
+            label: l.t('About app', 'Acerca de la app'),
+            onTap: onAbout,
+          ),
+          const Spacer(),
+          Container(
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: AppColors.surface2,
+                  child: Text(
+                    user.name.isEmpty ? 'A' : user.name[0].toUpperCase(),
+                    style: const TextStyle(color: AppColors.brassStrong),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        user.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        '@${user.username}',
+                        style: const TextStyle(
+                          color: AppColors.dim,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: l.t('Sign out', 'Cerrar sesión'),
+                  onPressed: onLogout,
+                  icon: const Icon(Icons.logout_rounded, color: AppColors.dim),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _DrawerItem extends StatelessWidget {
+  final IconData icon;
+  final IconData? selectedIcon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _DrawerItem({
+    required this.icon,
+    this.selectedIcon,
+    required this.label,
+    this.selected = false,
+    required this.onTap,
+  });
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+    child: ListTile(
+      selected: selected,
+      selectedTileColor: AppColors.brass,
+      selectedColor: AppColors.ink,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      leading: Icon(selected ? (selectedIcon ?? icon) : icon),
+      title: Text(
+        label,
+        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+      ),
+      onTap: onTap,
+    ),
+  );
+}
+
 class Dashboard extends StatelessWidget {
   final L l;
   const Dashboard({super.key, required this.l});
@@ -152,7 +510,7 @@ class Dashboard extends StatelessWidget {
       final today = tx
           .where(
             (e) =>
-                DateTime.parse(e['date'] as String).day == DateTime.now().day,
+                isSameDay(DateTime.parse(e['date'] as String), DateTime.now()),
           )
           .toList();
       final volume = today.fold<double>(
@@ -175,16 +533,17 @@ class Dashboard extends StatelessWidget {
                 ),
                 _Stat(
                   l.t('EUR exchanged today', 'EUR cambiados hoy'),
-                  eur.format(volume),
+                  formatEur(volume, l),
                   Icons.payments_outlined,
                 ),
                 _Stat(
                   l.t('All-time total', 'Total histórico'),
-                  eur.format(
+                  formatEur(
                     tx.fold<double>(
                       0,
                       (a, e) => a + (e['euro_amount'] as num).toDouble(),
                     ),
+                    l,
                   ),
                   Icons.trending_up,
                 ),
@@ -229,7 +588,7 @@ class Dashboard extends StatelessWidget {
                           '${e['receipt_number']} · ${DateFormat('dd/MM/yy HH:mm').format(DateTime.parse(e['date'] as String))}',
                         ),
                         trailing: Text(
-                          '${(e['foreign_amount'] as num).toStringAsFixed(2)} ${e['currency']}',
+                          '${formatAmount(e['foreign_amount'], l)} ${e['currency']}',
                           style: const TextStyle(
                             color: AppColors.brassStrong,
                             fontWeight: FontWeight.w600,
@@ -340,29 +699,76 @@ class _ExchangeFormState extends State<ExchangeForm> {
       fee = TextEditingController(text: '0'),
       notes = TextEditingController();
   String currency = 'USD';
+  bool saving = false;
   double get payout =>
       (double.tryParse(amount.text) ?? 0) * (double.tryParse(rate.text) ?? 0);
 
-  Future<void> save() async {
-    if (!key.currentState!.validate()) return;
-    final r = await AppDatabase.instance.saveExchange(
-      user: widget.user,
-      idNumber: id.text,
-      name: name.text,
-      address: address.text,
-      currency: currency,
-      euroAmount: double.parse(amount.text),
-      rate: double.parse(rate.text),
-      fee: double.tryParse(fee.text) ?? 0,
-      notes: notes.text,
-    );
-    widget.onSaved();
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ReceiptPage(tx: r, l: widget.l),
+  Future<void> _loadCustomer() async {
+    final customer = await AppDatabase.instance.customerByIdNumber(id.text);
+    if (!mounted || customer == null) return;
+    setState(() {
+      name.text = customer['name'] as String;
+      address.text = customer['address'] as String;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          widget.l.t('Existing customer loaded', 'Cliente existente cargado'),
+        ),
       ),
     );
+  }
+
+  void _resetForm() {
+    key.currentState?.reset();
+    id.clear();
+    name.clear();
+    address.clear();
+    amount.clear();
+    fee.text = '0';
+    notes.clear();
+    rate.text = rates[currency]!.toString();
+  }
+
+  Future<void> save() async {
+    if (saving || !key.currentState!.validate()) return;
+    setState(() => saving = true);
+    try {
+      final r = await AppDatabase.instance.saveExchange(
+        user: widget.user,
+        idNumber: id.text,
+        name: name.text.trim(),
+        address: address.text.trim(),
+        currency: currency,
+        euroAmount: double.parse(amount.text),
+        rate: double.parse(rate.text),
+        fee: double.tryParse(fee.text) ?? 0,
+        notes: notes.text.trim(),
+      );
+      widget.onSaved();
+      if (!mounted) return;
+      _resetForm();
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ReceiptPage(tx: r, l: widget.l),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              widget.l.t(
+                'Could not save the exchange',
+                'No se pudo guardar el cambio',
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
   }
 
   @override
@@ -382,11 +788,18 @@ class _ExchangeFormState extends State<ExchangeForm> {
               children: [
                 TextFormField(
                   controller: id,
+                  textInputAction: TextInputAction.next,
+                  onFieldSubmitted: (_) => _loadCustomer(),
                   textCapitalization: TextCapitalization.characters,
                   decoration: InputDecoration(
                     labelText: widget.l.t(
                       'Customer ID / passport no.',
                       'DNI / NIE del cliente',
+                    ),
+                    suffixIcon: IconButton(
+                      tooltip: widget.l.t('Find customer', 'Buscar cliente'),
+                      onPressed: _loadCustomer,
+                      icon: const Icon(Icons.person_search_outlined),
                     ),
                   ),
                   validator: req,
@@ -408,7 +821,7 @@ class _ExchangeFormState extends State<ExchangeForm> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField(
-                  value: currency,
+                  initialValue: currency,
                   decoration: InputDecoration(
                     labelText: widget.l.t(
                       'Destination currency',
@@ -481,7 +894,7 @@ class _ExchangeFormState extends State<ExchangeForm> {
                 const SizedBox(height: 16),
                 ListenableBuilder(
                   listenable: Listenable.merge([amount, rate]),
-                  builder: (_, __) => Container(
+                  builder: (context, child) => Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: AppColors.surface2,
@@ -498,7 +911,7 @@ class _ExchangeFormState extends State<ExchangeForm> {
                         ),
                         const Spacer(),
                         Text(
-                          '${payout.toStringAsFixed(2)} $currency',
+                          '${formatAmount(payout, widget.l)} $currency',
                           style: const TextStyle(
                             color: AppColors.brassStrong,
                             fontSize: 18,
@@ -513,8 +926,14 @@ class _ExchangeFormState extends State<ExchangeForm> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: save,
-                    icon: const Icon(Icons.receipt_long),
+                    onPressed: saving ? null : save,
+                    icon: saving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.receipt_long),
                     label: Padding(
                       padding: const EdgeInsets.all(13),
                       child: Text(
@@ -578,7 +997,7 @@ class _ReceiptPageState extends State<ReceiptPage> {
         ),
       );
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -589,6 +1008,7 @@ class _ReceiptPageState extends State<ReceiptPage> {
             ),
           ),
         );
+      }
     }
   }
 
@@ -616,7 +1036,7 @@ class _ReceiptPageState extends State<ReceiptPage> {
         onLayout: (_) => document.save(),
       );
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -627,6 +1047,7 @@ class _ReceiptPageState extends State<ReceiptPage> {
             ),
           ),
         );
+      }
     }
   }
 
@@ -715,17 +1136,17 @@ class ReceiptCard extends StatelessWidget {
             Text(tx['address'] as String, style: const TextStyle(fontSize: 11)),
           const Divider(color: Color(0xFFB3A97E), height: 28),
           Text(
-            '${l.t('Amount received', 'Importe recibido')}: ${eur.format(tx['euro_amount'])}',
+            '${l.t('Amount received', 'Importe recibido')}: ${formatEur(tx['euro_amount'], l)}',
           ),
           Text('${l.t('Rate', 'Cambio')}: ${tx['rate']} ${tx['currency']}'),
-          Text('${l.t('Fee', 'Comisión')}: ${eur.format(tx['fee'])}'),
+          Text('${l.t('Fee', 'Comisión')}: ${formatEur(tx['fee'], l)}'),
           const Divider(color: AppColors.ink, height: 28),
           Row(
             children: [
               Text(l.t('TOTAL DELIVERED', 'TOTAL ENTREGADO')),
               const Spacer(),
               Text(
-                '${(tx['foreign_amount'] as num).toStringAsFixed(2)} ${tx['currency']}',
+                '${formatAmount(tx['foreign_amount'], l)} ${tx['currency']}',
                 style: const TextStyle(
                   fontFamily: 'serif',
                   fontSize: 20,
@@ -806,7 +1227,7 @@ class _CustomersState extends State<Customers> {
                                 '${e['tx_count']} ${widget.l.t('exchanges', 'cambios')}',
                               ),
                               Text(
-                                eur.format(e['volume']),
+                                formatEur(e['volume'], widget.l),
                                 style: const TextStyle(
                                   color: AppColors.brassStrong,
                                   fontSize: 11,
@@ -855,8 +1276,9 @@ class _ReportsState extends State<Reports> {
       FutureBuilder(
         future: AppDatabase.instance.transactions(search: search),
         builder: (_, s) {
-          if (!s.hasData)
+          if (!s.hasData) {
             return const Center(child: CircularProgressIndicator());
+          }
           final tx = s.data!,
               total = tx.fold<double>(
                 0,
@@ -879,12 +1301,12 @@ class _ReportsState extends State<Reports> {
                   ),
                   _Stat(
                     widget.l.t('EUR exchanged', 'EUR cambiados'),
-                    eur.format(total),
+                    formatEur(total, widget.l),
                     Icons.payments,
                   ),
                   _Stat(
                     widget.l.t('Fees', 'Comisiones'),
-                    eur.format(fees),
+                    formatEur(fees, widget.l),
                     Icons.trending_up,
                   ),
                 ],
@@ -908,8 +1330,9 @@ class _ReportsState extends State<Reports> {
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Text(
-                          eur.format(
+                          formatEur(
                             (e['euro_amount'] as num) + (e['fee'] as num),
+                            widget.l,
                           ),
                           style: const TextStyle(color: AppColors.brassStrong),
                         ),

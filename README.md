@@ -5,6 +5,7 @@ A bilingual Flutter application for managing currency-exchange transactions on A
 ## Features
 
 - English and Spanish interface with the selected language remembered between launches
+- Branded application drawer with workspace navigation, account identity, backup management, and About page
 - Local account registration and sign-in with SHA-256 password hashing
 - Dashboard with daily activity, exchanged EUR, historical totals, and recent transactions
 - Currency exchange form with editable exchange rates, fees, notes, and automatic payout calculation
@@ -15,6 +16,10 @@ A bilingual Flutter application for managing currency-exchange transactions on A
 - Android receipt printing using an 80 mm PDF layout
 - Receipt sharing as a high-resolution PNG through the Android share sheet
 - Offline SQLite persistence
+- Manual backups to `Documents/Akmal Currency Exchange`
+- Daily scheduled local backups that survive application uninstall
+- Automatic local-backup detection and restoration after reinstall
+- Android cloud backup and device-transfer support
 
 ## Demo account
 
@@ -95,6 +100,32 @@ The SQLite database is named `akmal_exchange.db` and is stored in the applicatio
 - `transactions` — exchange amounts, rates, fees, receipt numbers, notes, and timestamps
 
 The selected language is stored separately in local application preferences. Uninstalling the app or clearing its Android storage removes this local data.
+
+## Backup and restore
+
+Use the app-bar menu after signing in to create a backup immediately or view the latest backup status. Daily backup is scheduled automatically through Android WorkManager.
+
+The dedicated **Backup & Restore** page in the application drawer provides:
+
+- Latest local-backup timestamp, size, and folder status
+- Manual local backup and confirmed local restore
+- Off, daily, and weekly local scheduling
+- Manual Android cloud-backup requests
+- Explanations of Android Auto Backup, device transfer, and platform timing limits
+
+The local backup archive is stored at:
+
+```text
+Documents/Akmal Currency Exchange/akmal_exchange_latest.backup.zip
+```
+
+This public Documents file remains after the app is uninstalled. On a fresh installation, the app checks for this archive before opening SQLite and restores it automatically when the private database does not exist.
+
+Android 11+ requires the user to grant “all files access” once per installation so a newly installed copy can discover a backup created by the previous installation. The app displays this setup step before opening its database and limits its own file operations to the backup folder. Google Play restricts use of `MANAGE_EXTERNAL_STORAGE`; a Play Store release may require policy approval or a user-driven Storage Access Framework restore flow instead.
+
+Android Auto Backup is also enabled for the database on supported devices. Android 11 and older use `backup_rules.xml`; Android 12 and newer use `data_extraction_rules.xml` for cloud backup and device transfer. Android controls cloud-backup timing and normally runs it while the device is idle, charging, and connected to Wi-Fi.
+
+The backup contains customer identity data and transaction history. Protect access to the device and exported backup file accordingly.
 
 ## Project structure
 

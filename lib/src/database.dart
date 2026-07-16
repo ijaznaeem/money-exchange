@@ -18,6 +18,14 @@ class AppDatabase {
   Future<Database> get database async => _db ??= await _open();
   String _hash(String value) => sha256.convert(utf8.encode(value)).toString();
 
+  Future<void> checkpointAndClose() async {
+    final db = _db;
+    if (db == null) return;
+    await db.rawQuery('PRAGMA wal_checkpoint(FULL)');
+    await db.close();
+    _db = null;
+  }
+
   Future<Database> _open() async {
     final dbPath = join(await getDatabasesPath(), 'akmal_exchange.db');
     return openDatabase(
@@ -108,6 +116,17 @@ class AppDatabase {
       GROUP BY c.id ORDER BY c.last_visit DESC''',
       [search.trim(), q, q],
     );
+  }
+
+  Future<Map<String, Object?>?> customerByIdNumber(String idNumber) async {
+    final db = await database;
+    final rows = await db.query(
+      'customers',
+      where: 'UPPER(id_number) = ?',
+      whereArgs: [idNumber.trim().toUpperCase()],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
   }
 
   Future<Map<String, Object?>> saveExchange({
