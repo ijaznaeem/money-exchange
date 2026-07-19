@@ -1,15 +1,23 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'src/database.dart';
 import 'src/backup_service.dart';
 import 'src/login_screen.dart';
 import 'src/localization.dart';
+import 'src/session_service.dart';
 import 'src/shell.dart';
 import 'src/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows || Platform.isLinux) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  }
   final language = await LanguageController.load();
   if (await BackupService.needsStorageAccess()) {
     runApp(BackupPermissionApp(language: language));
@@ -145,30 +153,57 @@ class _BackupPermissionAppState extends State<BackupPermissionApp>
   }
 }
 
-class AkmalExchangeApp extends StatelessWidget {
+class AkmalExchangeApp extends StatefulWidget {
   final LanguageController language;
   const AkmalExchangeApp({super.key, required this.language});
 
   @override
+  State<AkmalExchangeApp> createState() => _AkmalExchangeAppState();
+}
+
+class _AkmalExchangeAppState extends State<AkmalExchangeApp> {
+  late final Future<AppUser?> _savedUser = SessionService.load();
+
+  @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: language,
+      animation: widget.language,
       builder: (context, _) => MaterialApp(
         debugShowCheckedModeBanner: false,
         title: 'Akmal Currency Exchange',
         theme: AppTheme.dark.copyWith(
           textTheme: GoogleFonts.interTextTheme(AppTheme.dark.textTheme),
         ),
-        home: Builder(
-          builder: (navigatorContext) => LoginScreen(
-            language: language,
-            onAuthenticated: (user) =>
-                Navigator.of(navigatorContext).pushReplacement(
-                  MaterialPageRoute(
-                    builder: (_) => AppShell(user: user, language: language),
-                  ),
-                ),
-          ),
+        home: FutureBuilder<AppUser?>(
+          future: _savedUser,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Scaffold(
+                body: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final user = snapshot.data;
+            if (user != null) {
+              return AppShell(user: user, language: widget.language);
+            }
+            return Builder(
+              builder: (navigatorContext) => LoginScreen(
+                language: widget.language,
+                onAuthenticated: (authenticatedUser) async {
+                  await SessionService.save(authenticatedUser);
+                  if (!navigatorContext.mounted) return;
+                  Navigator.of(navigatorContext).pushReplacement(
+                    MaterialPageRoute(
+                      builder: (_) => AppShell(
+                        user: authenticatedUser,
+                        language: widget.language,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            );
+          },
         ),
       ),
     );

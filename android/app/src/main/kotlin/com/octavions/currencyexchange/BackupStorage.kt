@@ -1,4 +1,4 @@
-package com.akmalexchange.akmal_money_transfer
+package com.octavions.currencyexchange
 
 import android.content.ContentValues
 import android.content.Context

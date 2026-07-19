@@ -4,7 +4,7 @@ import 'database.dart';
 class BackupService {
   BackupService._();
   static const _channel = MethodChannel(
-    'com.akmalexchange.akmal_money_transfer/backup',
+    'com.octavions.currencyexchange/backup',
   );
 
   static Future<bool> restoreIfNeeded() async =>

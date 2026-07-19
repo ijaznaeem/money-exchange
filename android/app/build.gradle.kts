@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.akmalexchange.akmal_money_transfer"
+    namespace = "com.octavions.currencyexchange"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -20,8 +20,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.akmalexchange.akmal_money_transfer"
+        applicationId = "com.octavions.currencyexchange"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

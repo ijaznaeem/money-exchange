@@ -10,25 +10,17 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'backup_service.dart';
 import 'backup_page.dart';
 import 'about_page.dart';
+import 'currencies_page.dart';
 import 'database.dart';
 import 'login_screen.dart';
 import 'localization.dart';
+import 'session_service.dart';
 import 'theme.dart';
 
-const rates = {
-  'USD': 1.16,
-  'GBP': 0.87,
-  'MAD': 10.75,
-  'PKR': 350.0,
-  'INR': 100.0,
-  'CNY': 8.4,
-  'CHF': 0.93,
-  'TRY': 46.0,
-  'JPY': 170.0,
-};
 String formatEur(Object? value, L l) => NumberFormat.currency(
   locale: l.language == 'en' ? 'en_IE' : 'es_ES',
   symbol: '€',
@@ -60,18 +52,44 @@ class _AppShellState extends State<AppShell> {
     setState(() => index = value);
   }
 
-  void _logout() {
+  void _selectDesktopTab(int value) => setState(() => index = value);
+
+  void _openBackup(L l, {bool closeDrawer = false}) {
+    if (closeDrawer) Navigator.pop(context);
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BackupPage(l: l, onRestored: refresh),
+      ),
+    );
+  }
+
+  void _openAbout(L l, {bool closeDrawer = false}) {
+    if (closeDrawer) Navigator.pop(context);
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => AboutAppPage(l: l)),
+    );
+  }
+
+  Future<void> _logout() async {
+    await SessionService.clear();
+    if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(
         builder: (_) => LoginScreen(
           language: widget.language,
-          onAuthenticated: (u) => Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(
-              builder: (_) => AppShell(user: u, language: widget.language),
-            ),
-          ),
+          onAuthenticated: (u) async {
+            await SessionService.save(u);
+            if (!mounted) return;
+            Navigator.pushReplacement(
+              context,
+              MaterialPageRoute(
+                builder: (_) => AppShell(user: u, language: widget.language),
+              ),
+            );
+          },
         ),
       ),
       (route) => false,
@@ -148,144 +166,145 @@ class _AppShellState extends State<AppShell> {
     final l = L(widget.language.value);
     final pages = [
       Dashboard(key: ValueKey('d$revision'), l: l),
-      ExchangeForm(user: widget.user, onSaved: refresh, l: l),
+      ExchangeForm(
+        key: ValueKey('e$revision'),
+        user: widget.user,
+        onSaved: refresh,
+        l: l,
+      ),
       Customers(key: ValueKey('c$revision'), l: l),
       Reports(key: ValueKey('r$revision'), l: l),
+      CurrenciesPage(l: l, onChanged: refresh),
     ];
-    return Scaffold(
-      drawer: _AppDrawer(
-        user: widget.user,
-        l: l,
-        selectedIndex: index,
-        onSelectTab: _selectTab,
-        onBackup: () {
-          Navigator.pop(context);
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => BackupPage(l: l, onRestored: refresh),
+    final appBar = AppBar(
+      titleSpacing: 16,
+      title: const Row(
+        children: [
+          Icon(Icons.swap_horiz_rounded, color: AppColors.brassStrong),
+          SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Akmal Currency Exchange',
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  'Zaragoza · casa de cambio',
+                  style: TextStyle(fontSize: 10, color: AppColors.dim),
+                ),
+              ],
             ),
-          );
-        },
-        onAbout: () {
-          Navigator.pop(context);
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => AboutAppPage(l: l)),
-          );
-        },
-        onLogout: _logout,
+          ),
+        ],
       ),
-      appBar: AppBar(
-        titleSpacing: 16,
-        title: const Row(
-          children: [
-            Icon(Icons.swap_horiz_rounded, color: AppColors.brassStrong),
-            SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Akmal Currency Exchange',
-                    style: TextStyle(
-                      fontFamily: 'serif',
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  Text(
-                    'Zaragoza · casa de cambio',
-                    style: TextStyle(fontSize: 10, color: AppColors.dim),
-                  ),
-                ],
+      actions: [
+        LanguageToggle(controller: widget.language),
+        PopupMenuButton(
+          itemBuilder: (_) => [
+            PopupMenuItem(
+              value: 'backup',
+              child: ListTile(
+                leading: const Icon(Icons.backup_outlined),
+                title: Text(l.t('Back up now', 'Crear copia ahora')),
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+            PopupMenuItem(
+              value: 'backup_status',
+              child: ListTile(
+                leading: const Icon(Icons.cloud_done_outlined),
+                title: Text(l.t('Backup status', 'Estado de copia')),
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+            PopupMenuItem(
+              value: 'logout',
+              child: Text(
+                '${l.t('Sign out', 'Cerrar sesión')} (${widget.user.username})',
               ),
             ),
           ],
+          onSelected: (value) {
+            if (value == 'backup') {
+              _backupNow(l);
+              return;
+            }
+            if (value == 'backup_status') {
+              _showBackupStatus(l);
+              return;
+            }
+            _logout();
+          },
         ),
-        actions: [
-          LanguageToggle(controller: widget.language),
-          PopupMenuButton(
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'backup',
-                child: ListTile(
-                  leading: const Icon(Icons.backup_outlined),
-                  title: Text(l.t('Back up now', 'Crear copia ahora')),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              PopupMenuItem(
-                value: 'backup_status',
-                child: ListTile(
-                  leading: const Icon(Icons.cloud_done_outlined),
-                  title: Text(l.t('Backup status', 'Estado de copia')),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              PopupMenuItem(
-                value: 'logout',
-                child: Text(
-                  '${l.t('Sign out', 'Cerrar sesión')} (${widget.user.username})',
-                ),
-              ),
-            ],
-            onSelected: (value) {
-              if (value == 'backup') {
-                _backupNow(l);
-                return;
-              }
-              if (value == 'backup_status') {
-                _showBackupStatus(l);
-                return;
-              }
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => LoginScreen(
-                    language: widget.language,
-                    onAuthenticated: (u) => Navigator.pushReplacement(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            AppShell(user: u, language: widget.language),
-                      ),
+      ],
+    );
+    final content = Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1400),
+        child: IndexedStack(index: index, children: pages),
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final desktop = constraints.maxWidth >= 1000;
+        final drawer = _AppDrawer(
+          user: widget.user,
+          l: l,
+          selectedIndex: index,
+          onSelectTab: desktop ? _selectDesktopTab : _selectTab,
+          onBackup: () => _openBackup(l, closeDrawer: !desktop),
+          onAbout: () => _openAbout(l, closeDrawer: !desktop),
+          onLogout: _logout,
+          embedded: desktop,
+        );
+        return Scaffold(
+          drawer: desktop ? null : drawer,
+          appBar: appBar,
+          body: desktop
+              ? Row(
+                  children: [
+                    SizedBox(width: 270, child: drawer),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: content),
+                  ],
+                )
+              : content,
+          bottomNavigationBar: desktop || index > 3
+              ? null
+              : NavigationBar(
+                  selectedIndex: index,
+                  onDestinationSelected: (v) => setState(() => index = v),
+                  destinations: [
+                    NavigationDestination(
+                      icon: Icon(Icons.dashboard_outlined),
+                      selectedIcon: Icon(Icons.dashboard),
+                      label: l.t('Dashboard', 'Panel'),
                     ),
-                  ),
+                    NavigationDestination(
+                      icon: Icon(Icons.add_circle_outline),
+                      selectedIcon: Icon(Icons.add_circle),
+                      label: l.t('New exchange', 'Nuevo cambio'),
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.people_outline),
+                      selectedIcon: Icon(Icons.people),
+                      label: l.t('Customers', 'Clientes'),
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.receipt_long_outlined),
+                      selectedIcon: Icon(Icons.receipt_long),
+                      label: l.t('Reports', 'Informes'),
+                    ),
+                  ],
                 ),
-                (r) => false,
-              );
-            },
-          ),
-        ],
-      ),
-      body: IndexedStack(index: index, children: pages),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: index,
-        onDestinationSelected: (v) => setState(() => index = v),
-        destinations: [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
-            label: l.t('Dashboard', 'Panel'),
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.add_circle_outline),
-            selectedIcon: Icon(Icons.add_circle),
-            label: l.t('New exchange', 'Nuevo cambio'),
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.people_outline),
-            selectedIcon: Icon(Icons.people),
-            label: l.t('Customers', 'Clientes'),
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long),
-            label: l.t('Reports', 'Informes'),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -296,6 +315,7 @@ class _AppDrawer extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelectTab;
   final VoidCallback onBackup, onAbout, onLogout;
+  final bool embedded;
   const _AppDrawer({
     required this.user,
     required this.l,
@@ -304,12 +324,12 @@ class _AppDrawer extends StatelessWidget {
     required this.onBackup,
     required this.onAbout,
     required this.onLogout,
+    this.embedded = false,
   });
 
   @override
-  Widget build(BuildContext context) => Drawer(
-    backgroundColor: AppColors.bg,
-    child: SafeArea(
+  Widget build(BuildContext context) {
+    final content = SafeArea(
       child: Column(
         children: [
           Container(
@@ -401,6 +421,13 @@ class _AppDrawer extends StatelessWidget {
             selected: selectedIndex == 3,
             onTap: () => onSelectTab(3),
           ),
+          _DrawerItem(
+            icon: Icons.currency_exchange_outlined,
+            selectedIcon: Icons.currency_exchange,
+            label: l.t('Currencies', 'Divisas'),
+            selected: selectedIndex == 4,
+            onTap: () => onSelectTab(4),
+          ),
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Divider(),
@@ -463,8 +490,12 @@ class _AppDrawer extends StatelessWidget {
           ),
         ],
       ),
-    ),
-  );
+    );
+    if (embedded) {
+      return Material(color: AppColors.bg, child: content);
+    }
+    return Drawer(backgroundColor: AppColors.bg, child: content);
+  }
 }
 
 class _DrawerItem extends StatelessWidget {
@@ -610,7 +641,9 @@ class _Stat extends StatelessWidget {
   const _Stat(this.label, this.value, this.icon);
   @override
   Widget build(BuildContext c) => SizedBox(
-    width: (MediaQuery.sizeOf(c).width - 42) / 2,
+    width: MediaQuery.sizeOf(c).width >= 1000
+        ? 300
+        : (MediaQuery.sizeOf(c).width - 42) / 2,
     child: Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -694,14 +727,39 @@ class _ExchangeFormState extends State<ExchangeForm> {
   final id = TextEditingController(),
       name = TextEditingController(),
       address = TextEditingController(),
+      phone = TextEditingController(),
       amount = TextEditingController(),
       rate = TextEditingController(text: '1.16'),
-      fee = TextEditingController(text: '0'),
       notes = TextEditingController();
   String currency = 'USD';
+  List<Map<String, Object?>> currencies = const [];
   bool saving = false;
-  double get payout =>
-      (double.tryParse(amount.text) ?? 0) * (double.tryParse(rate.text) ?? 0);
+  double get payout {
+    final exchangeRate = double.tryParse(rate.text) ?? 0;
+    return exchangeRate <= 0
+        ? 0
+        : (double.tryParse(amount.text) ?? 0) / exchangeRate;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCurrencies();
+  }
+
+  Future<void> _loadCurrencies() async {
+    final loaded = await AppDatabase.instance.currencies();
+    if (!mounted) return;
+    setState(() {
+      currencies = loaded;
+      if (loaded.isNotEmpty) {
+        final selected = loaded.where((item) => item['code'] == currency);
+        final current = selected.isEmpty ? loaded.first : selected.first;
+        currency = current['code'] as String;
+        rate.text = (current['rate'] as num).toString();
+      }
+    });
+  }
 
   Future<void> _loadCustomer() async {
     final customer = await AppDatabase.instance.customerByIdNumber(id.text);
@@ -709,6 +767,7 @@ class _ExchangeFormState extends State<ExchangeForm> {
     setState(() {
       name.text = customer['name'] as String;
       address.text = customer['address'] as String;
+      phone.text = (customer['phone'] as String?) ?? '';
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -724,10 +783,13 @@ class _ExchangeFormState extends State<ExchangeForm> {
     id.clear();
     name.clear();
     address.clear();
+    phone.clear();
     amount.clear();
-    fee.text = '0';
     notes.clear();
-    rate.text = rates[currency]!.toString();
+    final selected = currencies.where((item) => item['code'] == currency);
+    if (selected.isNotEmpty) {
+      rate.text = (selected.first['rate'] as num).toString();
+    }
   }
 
   Future<void> save() async {
@@ -739,10 +801,10 @@ class _ExchangeFormState extends State<ExchangeForm> {
         idNumber: id.text,
         name: name.text.trim(),
         address: address.text.trim(),
+        phone: phone.text.trim(),
         currency: currency,
-        euroAmount: double.parse(amount.text),
+        foreignAmount: double.parse(amount.text),
         rate: double.parse(rate.text),
-        fee: double.tryParse(fee.text) ?? 0,
         notes: notes.text.trim(),
       );
       widget.onSaved();
@@ -772,175 +834,219 @@ class _ExchangeFormState extends State<ExchangeForm> {
   }
 
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(16),
-    children: [
-      _Title(
-        widget.l.t('Register currency exchange', 'Registrar cambio de divisa'),
-        Icons.currency_exchange,
-      ),
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Form(
-            key: key,
-            child: Column(
+  Widget build(BuildContext context) => currencies.isEmpty
+      ? const Center(child: CircularProgressIndicator())
+      : Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 920),
+            child: ListView(
+              padding: EdgeInsets.all(
+                MediaQuery.sizeOf(context).width >= 1000 ? 28 : 16,
+              ),
               children: [
-                TextFormField(
-                  controller: id,
-                  textInputAction: TextInputAction.next,
-                  onFieldSubmitted: (_) => _loadCustomer(),
-                  textCapitalization: TextCapitalization.characters,
-                  decoration: InputDecoration(
-                    labelText: widget.l.t(
-                      'Customer ID / passport no.',
-                      'DNI / NIE del cliente',
-                    ),
-                    suffixIcon: IconButton(
-                      tooltip: widget.l.t('Find customer', 'Buscar cliente'),
-                      onPressed: _loadCustomer,
-                      icon: const Icon(Icons.person_search_outlined),
-                    ),
+                _Title(
+                  widget.l.t(
+                    'Register currency exchange',
+                    'Registrar cambio de divisa',
                   ),
-                  validator: req,
+                  Icons.currency_exchange,
                 ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: name,
-                  decoration: InputDecoration(
-                    labelText: widget.l.t('Full name', 'Nombre completo'),
-                  ),
-                  validator: req,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: address,
-                  decoration: InputDecoration(
-                    labelText: widget.l.t('Address', 'Dirección'),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField(
-                  initialValue: currency,
-                  decoration: InputDecoration(
-                    labelText: widget.l.t(
-                      'Destination currency',
-                      'Divisa de destino',
-                    ),
-                  ),
-                  items: rates.keys
-                      .map((x) => DropdownMenuItem(value: x, child: Text(x)))
-                      .toList(),
-                  onChanged: (v) => setState(() {
-                    currency = v!;
-                    rate.text = rates[v]!.toString();
-                  }),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: amount,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: widget.l.t(
-                            'Amount in EUR',
-                            'Importe en EUR',
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Form(
+                      key: key,
+                      child: Column(
+                        children: [
+                          TextFormField(
+                            controller: id,
+                            textInputAction: TextInputAction.next,
+                            onFieldSubmitted: (_) => _loadCustomer(),
+                            textCapitalization: TextCapitalization.characters,
+                            decoration: InputDecoration(
+                              labelText: widget.l.t(
+                                'Customer ID / passport no.',
+                                'DNI / NIE del cliente',
+                              ),
+                              suffixIcon: IconButton(
+                                tooltip: widget.l.t(
+                                  'Find customer',
+                                  'Buscar cliente',
+                                ),
+                                onPressed: _loadCustomer,
+                                icon: const Icon(Icons.person_search_outlined),
+                              ),
+                            ),
+                            validator: req,
                           ),
-                        ),
-                        validator: number,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextFormField(
-                        controller: rate,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: widget.l.t(
-                            'Rate per EUR',
-                            'Tipo por 1 EUR',
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: name,
+                            decoration: InputDecoration(
+                              labelText: widget.l.t(
+                                'Full name',
+                                'Nombre completo',
+                              ),
+                            ),
+                            validator: req,
                           ),
-                        ),
-                        validator: number,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: fee,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: widget.l.t('Fee (EUR)', 'Comisión (EUR)'),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: notes,
-                  maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: widget.l.t(
-                      'Notes (optional)',
-                      'Notas (opcional)',
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                ListenableBuilder(
-                  listenable: Listenable.merge([amount, rate]),
-                  builder: (context, child) => Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      children: [
-                        Text(
-                          widget.l.t('TOTAL TO DELIVER', 'TOTAL A ENTREGAR'),
-                          style: const TextStyle(
-                            color: AppColors.dim,
-                            fontSize: 11,
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: address,
+                            decoration: InputDecoration(
+                              labelText: widget.l.t('Address', 'Dirección'),
+                            ),
                           ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '${formatAmount(payout, widget.l)} $currency',
-                          style: const TextStyle(
-                            color: AppColors.brassStrong,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: phone,
+                            keyboardType: TextInputType.phone,
+                            decoration: InputDecoration(
+                              labelText: widget.l.t(
+                                'Customer phone (optional)',
+                                'Teléfono del cliente (opcional)',
+                              ),
+                              prefixIcon: const Icon(Icons.phone_outlined),
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: saving ? null : save,
-                    icon: saving
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.receipt_long),
-                    label: Padding(
-                      padding: const EdgeInsets.all(13),
-                      child: Text(
-                        widget.l.t(
-                          'Confirm and issue receipt',
-                          'Confirmar y emitir recibo',
-                        ),
+                          const SizedBox(height: 12),
+                          DropdownButtonFormField(
+                            initialValue: currency,
+                            decoration: InputDecoration(
+                              labelText: widget.l.t(
+                                'Received currency',
+                                'Divisa recibida',
+                              ),
+                            ),
+                            items: currencies
+                                .map(
+                                  (item) => DropdownMenuItem(
+                                    value: item['code'] as String,
+                                    child: Text(
+                                      '${item['code']} · ${item['name']}',
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) => setState(() {
+                              currency = v!;
+                              rate.text =
+                                  (currencies.firstWhere(
+                                            (item) => item['code'] == v,
+                                          )['rate']
+                                          as num)
+                                      .toString();
+                            }),
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextFormField(
+                                  controller: amount,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  decoration: InputDecoration(
+                                    labelText: widget.l.t(
+                                      'Total received ($currency)',
+                                      'Total recibido ($currency)',
+                                    ),
+                                  ),
+                                  validator: number,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: TextFormField(
+                                  controller: rate,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  decoration: InputDecoration(
+                                    labelText: widget.l.t(
+                                      'Rate per EUR',
+                                      'Tipo por 1 EUR',
+                                    ),
+                                  ),
+                                  validator: number,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: notes,
+                            maxLines: 2,
+                            decoration: InputDecoration(
+                              labelText: widget.l.t(
+                                'Notes (optional)',
+                                'Notas (opcional)',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          ListenableBuilder(
+                            listenable: Listenable.merge([amount, rate]),
+                            builder: (context, child) => Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: AppColors.surface2,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    widget.l.t(
+                                      'TOTAL TO DELIVER',
+                                      'TOTAL A ENTREGAR EN EUROS',
+                                    ),
+                                    style: const TextStyle(
+                                      color: AppColors.dim,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    formatEur(payout, widget.l),
+                                    style: const TextStyle(
+                                      color: AppColors.brassStrong,
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              onPressed: saving ? null : save,
+                              icon: saving
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.receipt_long),
+                              label: Padding(
+                                padding: const EdgeInsets.all(13),
+                                child: Text(
+                                  widget.l.t(
+                                    'Confirm and issue receipt',
+                                    'Confirmar y emitir recibo',
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -948,10 +1054,7 @@ class _ExchangeFormState extends State<ExchangeForm> {
               ],
             ),
           ),
-        ),
-      ),
-    ],
-  );
+        );
 }
 
 String? req(String? v) => (v ?? '').trim().isEmpty ? 'Required' : null;
@@ -968,6 +1071,69 @@ class ReceiptPage extends StatefulWidget {
 
 class _ReceiptPageState extends State<ReceiptPage> {
   final receiptKey = GlobalKey();
+  late String terms;
+
+  String get _termsKey => 'receipt_terms_and_conditions_${widget.l.language}';
+  String get _defaultTerms => widget.l.t(
+    'The customer confirms that the transaction details and amount received are correct. Completed currency exchange transactions are final, subject to applicable law.',
+    'El cliente confirma que los datos de la operación y el importe recibido son correctos. Las operaciones de cambio completadas son definitivas, de acuerdo con la legislación aplicable.',
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    terms = _defaultTerms;
+    _loadTerms();
+  }
+
+  Future<void> _loadTerms() async {
+    final saved = (await SharedPreferences.getInstance()).getString(_termsKey);
+    if (saved != null && saved.trim().isNotEmpty && mounted) {
+      setState(() => terms = saved);
+    }
+  }
+
+  Future<void> _editTerms() async {
+    final controller = TextEditingController(text: terms);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          widget.l.t('Terms and conditions', 'Términos y condiciones'),
+        ),
+        content: SizedBox(
+          width: 520,
+          child: TextField(
+            controller: controller,
+            autofocus: true,
+            minLines: 5,
+            maxLines: 10,
+            decoration: InputDecoration(
+              hintText: widget.l.t(
+                'Enter the terms shown on receipts',
+                'Introduzca los términos que aparecen en los recibos',
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(widget.l.t('Cancel', 'Cancelar')),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, controller.text.trim()),
+            child: Text(widget.l.t('Save', 'Guardar')),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (updated == null || updated.isEmpty) return;
+    await (await SharedPreferences.getInstance()).setString(_termsKey, updated);
+    if (mounted) setState(() => terms = updated);
+  }
 
   Future<Uint8List> _png() async {
     await WidgetsBinding.instance.endOfFrame;
@@ -1018,21 +1184,15 @@ class _ReceiptPageState extends State<ReceiptPage> {
       final image = pw.MemoryImage(await _png());
       document.addPage(
         pw.Page(
-          pageFormat: const PdfPageFormat(
-            80 * PdfPageFormat.mm,
-            180 * PdfPageFormat.mm,
-            marginAll: 5 * PdfPageFormat.mm,
-          ),
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(18),
           build: (_) =>
               pw.Center(child: pw.Image(image, fit: pw.BoxFit.contain)),
         ),
       );
       await Printing.layoutPdf(
         name: 'receipt_${widget.tx['receipt_number']}.pdf',
-        format: const PdfPageFormat(
-          80 * PdfPageFormat.mm,
-          180 * PdfPageFormat.mm,
-        ),
+        format: PdfPageFormat.a4,
         onLayout: (_) => document.save(),
       );
     } catch (_) {
@@ -1053,16 +1213,37 @@ class _ReceiptPageState extends State<ReceiptPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.l.t('Receipt', 'Comprobante'))),
+    appBar: AppBar(
+      title: Text(widget.l.t('Receipt', 'Comprobante')),
+      actions: [
+        IconButton(
+          onPressed: _editTerms,
+          tooltip: widget.l.t(
+            'Edit terms and conditions',
+            'Editar términos y condiciones',
+          ),
+          icon: const Icon(Icons.gavel_outlined),
+        ),
+      ],
+    ),
     body: SafeArea(
       child: Column(
         children: [
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: RepaintBoundary(
-                key: receiptKey,
-                child: ReceiptCard(tx: widget.tx, l: widget.l),
+              child: Center(
+                child: RepaintBoundary(
+                  key: receiptKey,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 794),
+                    child: A4ReceiptSheet(
+                      tx: widget.tx,
+                      l: widget.l,
+                      terms: terms,
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1078,7 +1259,12 @@ class _ReceiptPageState extends State<ReceiptPage> {
                   child: OutlinedButton.icon(
                     onPressed: _print,
                     icon: const Icon(Icons.print_outlined),
-                    label: Text(widget.l.t('Print', 'Imprimir')),
+                    label: Text(
+                      widget.l.t(
+                        'Print A4 · 2 copies',
+                        'Imprimir A4 · 2 copias',
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1098,10 +1284,96 @@ class _ReceiptPageState extends State<ReceiptPage> {
   );
 }
 
+class A4ReceiptSheet extends StatelessWidget {
+  final Map<String, Object?> tx;
+  final L l;
+  final String terms;
+  const A4ReceiptSheet({
+    super.key,
+    required this.tx,
+    required this.l,
+    required this.terms,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+    color: AppColors.paper,
+    padding: const EdgeInsets.all(14),
+    child: Column(
+      children: [
+        _copy(
+          l.t('AGENCY COPY', 'COPIA PARA LA AGENCIA'),
+          Icons.business_outlined,
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Divider(color: Color(0xFF8D846B), thickness: 1),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text(
+                  l.t('CUT HERE', 'CORTAR AQUÍ'),
+                  style: const TextStyle(
+                    color: Color(0xFF7A7157),
+                    fontSize: 8,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+              ),
+              const Expanded(
+                child: Divider(color: Color(0xFF8D846B), thickness: 1),
+              ),
+            ],
+          ),
+        ),
+        _copy(
+          l.t('CUSTOMER COPY', 'COPIA PARA EL CLIENTE'),
+          Icons.person_outline,
+        ),
+      ],
+    ),
+  );
+
+  Widget _copy(String label, IconData icon) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            Icon(icon, color: AppColors.ink, size: 14),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: const TextStyle(
+                color: AppColors.ink,
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1,
+              ),
+            ),
+          ],
+        ),
+      ),
+      ReceiptCard(tx: tx, l: l, terms: terms),
+    ],
+  );
+}
+
 class ReceiptCard extends StatelessWidget {
   final Map<String, Object?> tx;
   final L l;
-  const ReceiptCard({super.key, required this.tx, required this.l});
+  final String terms;
+  const ReceiptCard({
+    super.key,
+    required this.tx,
+    required this.l,
+    required this.terms,
+  });
   @override
   Widget build(BuildContext c) => Container(
     margin: const EdgeInsets.symmetric(horizontal: 8),
@@ -1115,18 +1387,22 @@ class ReceiptCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
-            children: [
-              Icon(Icons.swap_horiz, color: AppColors.ink),
-              SizedBox(width: 8),
-              Text(
-                'AKMAL CURRENCY EXCHANGE',
-                style: TextStyle(
-                  fontFamily: 'serif',
-                  fontWeight: FontWeight.bold,
-                ),
+          const Center(
+            child: Text(
+              'LAHORE MART\n'
+              'MUHAMMAD AKMAL ZIA\n'
+              'CIF: Y3978328D\n'
+              'AVENIDA SAN JOSE 106\n'
+              '50008 ZARAGOZA\n'
+              '876652492\n'
+              '632823504',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'serif',
+                fontWeight: FontWeight.bold,
+                height: 1.25,
               ),
-            ],
+            ),
           ),
           const Divider(color: Color(0xFFB3A97E), height: 28),
           Text('${l.t('RECEIPT', 'RECIBO')}  ${tx['receipt_number']}'),
@@ -1134,19 +1410,28 @@ class ReceiptCard extends StatelessWidget {
           Text('${tx['customer_name']} · ${tx['id_number']}'),
           if ((tx['address'] as String).isNotEmpty)
             Text(tx['address'] as String, style: const TextStyle(fontSize: 11)),
+          if (((tx['phone'] as String?) ?? '').isNotEmpty)
+            Text(
+              '${l.t('Customer phone no.', 'Teléfono del cliente')}: ${tx['phone']}',
+              style: const TextStyle(fontSize: 11),
+            ),
           const Divider(color: Color(0xFFB3A97E), height: 28),
           Text(
-            '${l.t('Amount received', 'Importe recibido')}: ${formatEur(tx['euro_amount'], l)}',
+            '${l.t('TOTAL RECEIVED', 'TOTAL RECIBIDO')}: ${formatAmount(tx['foreign_amount'], l)} ${tx['currency']}',
           ),
           Text('${l.t('Rate', 'Cambio')}: ${tx['rate']} ${tx['currency']}'),
-          Text('${l.t('Fee', 'Comisión')}: ${formatEur(tx['fee'], l)}'),
           const Divider(color: AppColors.ink, height: 28),
           Row(
             children: [
-              Text(l.t('TOTAL DELIVERED', 'TOTAL ENTREGADO')),
+              Text(
+                l.t(
+                  'DELIVERED CURRENCY',
+                  'DIVISA ENTREGADA',
+                ),
+              ),
               const Spacer(),
               Text(
-                '${formatAmount(tx['foreign_amount'], l)} ${tx['currency']}',
+                formatEur(tx['euro_amount'], l),
                 style: const TextStyle(
                   fontFamily: 'serif',
                   fontSize: 20,
@@ -1155,12 +1440,35 @@ class ReceiptCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          Text(
+            l.t('TERMS AND CONDITIONS', 'TÉRMINOS Y CONDICIONES'),
+            style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(terms, style: const TextStyle(fontSize: 8, height: 1.3)),
+          const SizedBox(height: 28),
+          Row(
+            children: [
+              Expanded(
+                child: _SignatureLine(
+                  label: l.t('Client signature', 'Firma del cliente'),
+                ),
+              ),
+              const SizedBox(width: 28),
+              Expanded(
+                child: _SignatureLine(
+                  label: l.t('Agency signature', 'Firma de la agencia'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
           Center(
             child: Text(
               l.t(
-                'Thank you for your trust · keep this receipt',
-                'Gracias por su confianza · conserve este comprobante',
+                'Thank you for your visit - Keep this receipt',
+                'Gracias por su visita - Guarda este comprobante',
               ),
               style: const TextStyle(fontSize: 10, color: Color(0xFF7A7157)),
             ),
@@ -1168,6 +1476,20 @@ class ReceiptCard extends StatelessWidget {
         ],
       ),
     ),
+  );
+}
+
+class _SignatureLine extends StatelessWidget {
+  final String label;
+  const _SignatureLine({required this.label});
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      const Divider(color: AppColors.ink, height: 1),
+      const SizedBox(height: 4),
+      Text(label, style: const TextStyle(fontSize: 8)),
+    ],
   );
 }
 
@@ -1283,10 +1605,6 @@ class _ReportsState extends State<Reports> {
               total = tx.fold<double>(
                 0,
                 (a, e) => a + (e['euro_amount'] as num).toDouble(),
-              ),
-              fees = tx.fold<double>(
-                0,
-                (a, e) => a + (e['fee'] as num).toDouble(),
               );
           return Column(
             children: [
@@ -1303,11 +1621,6 @@ class _ReportsState extends State<Reports> {
                     widget.l.t('EUR exchanged', 'EUR cambiados'),
                     formatEur(total, widget.l),
                     Icons.payments,
-                  ),
-                  _Stat(
-                    widget.l.t('Fees', 'Comisiones'),
-                    formatEur(fees, widget.l),
-                    Icons.trending_up,
                   ),
                 ],
               ),
@@ -1330,10 +1643,7 @@ class _ReportsState extends State<Reports> {
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Text(
-                          formatEur(
-                            (e['euro_amount'] as num) + (e['fee'] as num),
-                            widget.l,
-                          ),
+                          formatEur(e['euro_amount'], widget.l),
                           style: const TextStyle(color: AppColors.brassStrong),
                         ),
                         const SizedBox(height: 3),

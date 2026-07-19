@@ -30,7 +30,7 @@ class AppDatabase {
     final dbPath = join(await getDatabasesPath(), 'akmal_exchange.db');
     return openDatabase(
       dbPath,
-      version: 1,
+      version: 3,
       onCreate: (db, _) async {
         await db.execute('''CREATE TABLE users(
         id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
@@ -39,6 +39,7 @@ class AppDatabase {
         await db.execute('''CREATE TABLE customers(
         id INTEGER PRIMARY KEY AUTOINCREMENT, id_number TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
         first_seen TEXT NOT NULL, last_visit TEXT NOT NULL)''');
         await db.execute(
           '''CREATE TABLE transactions(
@@ -48,6 +49,7 @@ class AppDatabase {
         fee REAL NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', user_id INTEGER NOT NULL,
         FOREIGN KEY(customer_id) REFERENCES customers(id), FOREIGN KEY(user_id) REFERENCES users(id))''',
         );
+        await _createCurrencies(db);
         await db.insert('users', {
           'name': 'Administrator',
           'username': 'admin',
@@ -55,7 +57,82 @@ class AppDatabase {
           'created_at': DateTime.now().toIso8601String(),
         });
       },
+      onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 2) await _createCurrencies(db);
+        if (oldVersion < 3) {
+          await db.execute(
+            "ALTER TABLE customers ADD COLUMN phone TEXT NOT NULL DEFAULT ''",
+          );
+        }
+      },
     );
+  }
+
+  static Future<void> _createCurrencies(DatabaseExecutor db) async {
+    await db.execute('''CREATE TABLE currencies(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL, symbol TEXT NOT NULL DEFAULT '',
+      rate REAL NOT NULL, created_at TEXT NOT NULL)''');
+    final now = DateTime.now().toIso8601String();
+    const defaults = [
+      ('USD', 'US Dollar', r'$', 1.16),
+      ('GBP', 'British Pound', '£', 0.87),
+      ('MAD', 'Moroccan Dirham', 'د.م.', 10.75),
+      ('PKR', 'Pakistani Rupee', '₨', 350.0),
+      ('INR', 'Indian Rupee', '₹', 100.0),
+      ('CNY', 'Chinese Yuan', '¥', 8.4),
+      ('CHF', 'Swiss Franc', 'CHF', 0.93),
+      ('TRY', 'Turkish Lira', '₺', 46.0),
+      ('JPY', 'Japanese Yen', '¥', 170.0),
+    ];
+    for (final currency in defaults) {
+      await db.insert('currencies', {
+        'code': currency.$1,
+        'name': currency.$2,
+        'symbol': currency.$3,
+        'rate': currency.$4,
+        'created_at': now,
+      });
+    }
+  }
+
+  Future<List<Map<String, Object?>>> currencies({String search = ''}) async {
+    final db = await database;
+    final query = '%${search.trim()}%';
+    return db.query(
+      'currencies',
+      where: search.trim().isEmpty ? null : 'code LIKE ? OR name LIKE ?',
+      whereArgs: search.trim().isEmpty ? null : [query, query],
+      orderBy: 'name COLLATE NOCASE ASC, code COLLATE NOCASE ASC',
+    );
+  }
+
+  Future<void> saveCurrency({
+    int? id,
+    required String code,
+    required String name,
+    required String symbol,
+    required double rate,
+  }) async {
+    final db = await database;
+    final values = {
+      'code': code.trim().toUpperCase(),
+      'name': name.trim(),
+      'symbol': symbol.trim(),
+      'rate': rate,
+      'created_at': DateTime.now().toIso8601String(),
+    };
+    if (id == null) {
+      await db.insert('currencies', values);
+    } else {
+      values.remove('created_at');
+      await db.update('currencies', values, where: 'id=?', whereArgs: [id]);
+    }
+  }
+
+  Future<void> deleteCurrency(int id) async {
+    final db = await database;
+    await db.delete('currencies', where: 'id=?', whereArgs: [id]);
   }
 
   Future<AppUser?> login(String username, String password) async {
@@ -98,7 +175,7 @@ class AppDatabase {
     final db = await database;
     final q = '%${search.trim()}%';
     return db.rawQuery(
-      '''SELECT t.*, c.name customer_name, c.id_number, c.address
+      '''SELECT t.*, c.name customer_name, c.id_number, c.address, c.phone
       FROM transactions t JOIN customers c ON c.id=t.customer_id
       WHERE ?='' OR c.name LIKE ? OR c.id_number LIKE ? OR t.receipt_number LIKE ? OR t.currency LIKE ?
       ORDER BY t.date DESC''',
@@ -112,9 +189,9 @@ class AppDatabase {
     return db.rawQuery(
       '''SELECT c.*, COUNT(t.id) tx_count, COALESCE(SUM(t.euro_amount),0) volume
       FROM customers c LEFT JOIN transactions t ON t.customer_id=c.id
-      WHERE ?='' OR c.name LIKE ? OR c.id_number LIKE ?
+      WHERE ?='' OR c.name LIKE ? OR c.id_number LIKE ? OR c.phone LIKE ?
       GROUP BY c.id ORDER BY c.last_visit DESC''',
-      [search.trim(), q, q],
+      [search.trim(), q, q, q],
     );
   }
 
@@ -134,10 +211,10 @@ class AppDatabase {
     required String idNumber,
     required String name,
     required String address,
+    required String phone,
     required String currency,
-    required double euroAmount,
+    required double foreignAmount,
     required double rate,
-    required double fee,
     required String notes,
   }) async {
     final db = await database;
@@ -154,6 +231,7 @@ class AppDatabase {
           'id_number': idNumber.toUpperCase(),
           'name': name,
           'address': address,
+          'phone': phone,
           'first_seen': now.toIso8601String(),
           'last_visit': now.toIso8601String(),
         });
@@ -164,6 +242,7 @@ class AppDatabase {
           {
             'name': name,
             'address': address,
+            'phone': phone,
             'last_visit': now.toIso8601String(),
           },
           where: 'id=?',
@@ -177,7 +256,9 @@ class AppDatabase {
           0;
       final receipt =
           'CE${now.year.toString().substring(2)}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}${(count + 1).toString().padLeft(4, '0')}';
-      final foreign = double.parse((euroAmount * rate).toStringAsFixed(2));
+      final euroAmount = double.parse(
+        (foreignAmount / rate).toStringAsFixed(2),
+      );
       await txn.insert('transactions', {
         'receipt_number': receipt,
         'date': now.toIso8601String(),
@@ -185,8 +266,8 @@ class AppDatabase {
         'currency': currency,
         'euro_amount': euroAmount,
         'rate': rate,
-        'foreign_amount': foreign,
-        'fee': fee,
+        'foreign_amount': foreignAmount,
+        'fee': 0,
         'notes': notes,
         'user_id': user.id,
       });
@@ -196,11 +277,12 @@ class AppDatabase {
         'customer_name': name,
         'id_number': idNumber.toUpperCase(),
         'address': address,
+        'phone': phone,
         'currency': currency,
         'euro_amount': euroAmount,
         'rate': rate,
-        'foreign_amount': foreign,
-        'fee': fee,
+        'foreign_amount': foreignAmount,
+        'fee': 0,
         'notes': notes,
       };
     });

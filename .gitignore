@@ -47,6 +47,10 @@ Desktop.ini
 *.swo
 *.local
 
+# Generated Windows installer artifacts and downloaded prerequisites
+/installer/
+/packaging/vc_redist.x64.exe
+
 # Legacy web build files retained locally during migration
 /node_modules/
 /dist/

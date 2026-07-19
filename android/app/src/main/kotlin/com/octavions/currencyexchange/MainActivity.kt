@@ -1,4 +1,4 @@
-package com.akmalexchange.akmal_money_transfer
+package com.octavions.currencyexchange
 
 import android.os.Bundle
 import android.content.Intent
@@ -16,7 +16,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.TimeUnit
 
 class MainActivity : FlutterActivity() {
-    private val channelName = "com.akmalexchange.akmal_money_transfer/backup"
+    private val channelName = "com.octavions.currencyexchange/backup"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
